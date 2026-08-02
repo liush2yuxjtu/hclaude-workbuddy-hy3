@@ -17,10 +17,23 @@ CodeBuddy 登录凭据。
 - 使用当前系统用户运行过 `codebuddy` 并完成登录。
 - 在 CodeBuddy 的 `/model` 菜单中可以使用 `hy3`。
 
-安装依赖：
+推荐直接从 GitHub 全局安装：
+
+```bash
+npm install --global github:Embracecactus/hy3-local-gateway
+```
+
+安装后会得到一个与源码目录无关的命令：
+
+```bash
+hy3-local-gateway --help
+```
+
+如果需要参与开发，也可以克隆仓库后安装并链接本地命令：
 
 ```bash
 npm install
+npm link
 ```
 
 ## 功能一：MCP 桥接
@@ -31,7 +44,7 @@ MCP Server 通过 stdio 提供 `ask_hy3` 工具。Hy3 在这个入口中不能�
 Codex 全局注册：
 
 ```bash
-codex mcp add hy3-local -- node /home/lijian/project/tx-proxy-ap/src/server.mjs
+codex mcp add hy3-local -- hy3-local-gateway mcp
 ```
 
 查看注册状态：
@@ -50,14 +63,17 @@ codex mcp get hy3-local
 
 ```json
 {
-  "command": "node",
-  "args": ["/home/lijian/project/tx-proxy-ap/src/server.mjs"]
+  "command": "hy3-local-gateway",
+  "args": ["mcp"]
 }
 ```
 
 手动启动或测试：
 
 ```bash
+hy3-local-gateway mcp
+
+# 在源码仓库中开发时也可以使用：
 npm run start:mcp
 npm run test:mcp
 ```
@@ -67,6 +83,9 @@ npm run test:mcp
 启动：
 
 ```bash
+hy3-local-gateway proxy
+
+# 在源码仓库中开发时也可以使用：
 npm run start:proxy
 ```
 
@@ -137,13 +156,13 @@ print(response.choices[0].message.content)
 可以用环境变量覆盖默认值：
 
 ```bash
-HY3_PROXY_PORT=9000 npm run start:proxy
+HY3_PROXY_PORT=9000 hy3-local-gateway proxy
 ```
 
 设置本地访问令牌：
 
 ```bash
-HY3_PROXY_TOKEN='请换成随机长字符串' npm run start:proxy
+HY3_PROXY_TOKEN='请换成随机长字符串' hy3-local-gateway proxy
 ```
 
 设置令牌后，请求必须携带：

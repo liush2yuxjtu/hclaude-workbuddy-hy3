@@ -9,11 +9,19 @@
     "url": "git+https://github.com/Embracecactus/hy3-local-gateway.git"
   },
   "homepage": "https://github.com/Embracecactus/hy3-local-gateway#readme",
+  "bin": {
+    "hy3-local-gateway": "bin/hy3-local-gateway.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md"
+  ],
   "scripts": {
     "start": "npm run start:proxy",
     "start:mcp": "node src/server.mjs",
     "start:proxy": "node src/openai-proxy.mjs",
-    "check": "node --check src/hy3.js && node --check src/server.mjs && node --check src/openai-proxy.mjs && node --check scripts/smoke.mjs && node --check scripts/test-mcp.mjs",
+    "check": "node --check bin/hy3-local-gateway.mjs && node --check src/hy3.js && node --check src/server.mjs && node --check src/openai-proxy.mjs && node --check scripts/smoke.mjs && node --check scripts/test-mcp.mjs",
     "test:hy3": "node scripts/smoke.mjs",
     "test:mcp": "node scripts/test-mcp.mjs"
   },

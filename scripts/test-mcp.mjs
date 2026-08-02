@@ -3,10 +3,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-const serverPath = fileURLToPath(new URL("../src/server.mjs", import.meta.url));
+const cliPath = fileURLToPath(
+  new URL("../bin/hy3-local-gateway.mjs", import.meta.url),
+);
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: [serverPath],
+  args: [cliPath, "mcp"],
 });
 const client = new Client({ name: "hy3-bridge-smoke-test", version: "0.1.0" });
 
