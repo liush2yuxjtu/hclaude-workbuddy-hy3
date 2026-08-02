@@ -1,9 +1,9 @@
 {
   "name": "hy3-local-gateway",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Expose locally authenticated CodeBuddy Hy3 through MCP and a loopback OpenAI-compatible proxy.",
+  "description": "Expose locally authenticated CodeBuddy models through MCP and a loopback OpenAI-compatible proxy.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Embracecactus/hy3-local-gateway.git"
@@ -21,12 +21,15 @@
     "start": "npm run start:proxy",
     "start:mcp": "node src/server.mjs",
     "start:proxy": "node src/openai-proxy.mjs",
-    "check": "node --check bin/hy3-local-gateway.mjs && node --check src/hy3.js && node --check src/server.mjs && node --check src/openai-proxy.mjs && node --check scripts/smoke.mjs && node --check scripts/test-mcp.mjs",
+    "check": "node --check bin/hy3-local-gateway.mjs && node --check src/codebuddy.js && node --check src/hy3.js && node --check src/server.mjs && node --check src/openai-proxy.mjs && node --check scripts/smoke.mjs && node --check scripts/test-mcp.mjs && node --check scripts/test-proxy.mjs",
+    "test": "npm run check && npm run test:mcp && npm run test:proxy",
     "test:hy3": "node scripts/smoke.mjs",
-    "test:mcp": "node scripts/test-mcp.mjs"
+    "test:model": "node scripts/smoke.mjs",
+    "test:mcp": "node scripts/test-mcp.mjs",
+    "test:proxy": "node scripts/test-proxy.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "^2.0.0",
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "@tencent-ai/agent-sdk": "^0.3.237",
     "zod": "^4.4.3"
   }

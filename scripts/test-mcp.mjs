@@ -9,27 +9,46 @@ const cliPath = fileURLToPath(
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: [cliPath, "mcp"],
+  env: {
+    CODEBUDDY_MODELS: "hy3,test-local-model",
+  },
 });
-const client = new Client({ name: "hy3-bridge-smoke-test", version: "0.1.0" });
+const client = new Client({
+  name: "codebuddy-bridge-smoke-test",
+  version: "0.2.0",
+});
 
 try {
   await client.connect(transport);
 
   const tools = await client.listTools();
-  if (!tools.tools.some((tool) => tool.name === "ask_hy3")) {
-    throw new Error("ask_hy3 was not advertised by the MCP server");
+  for (const expected of [
+    "ask_codebuddy",
+    "ask_hy3",
+    "list_codebuddy_models",
+  ]) {
+    if (!tools.tools.some((tool) => tool.name === expected)) {
+      throw new Error(`${expected} was not advertised by the MCP server`);
+    }
   }
 
   const result = await client.callTool({
-    name: "ask_hy3",
-    arguments: { prompt: "只回复 MCP_HY3_OK" },
+    name: "list_codebuddy_models",
+    arguments: {},
   });
 
   if (result.isError) {
     throw new Error(JSON.stringify(result.content));
   }
 
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  const text = result.content
+    .filter((item) => item.type === "text")
+    .map((item) => item.text)
+    .join("\n");
+  if (!text.includes("hy3") || !text.includes("test-local-model")) {
+    throw new Error(`Unexpected model list: ${text}`);
+  }
+  process.stdout.write("MCP_PROTOCOL_OK\n");
 } finally {
   await client.close();
 }

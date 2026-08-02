@@ -1,23 +1,28 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
-import { askHy3 } from "./hy3.js";
+import {
+  askCodeBuddy,
+  CodeBuddyCancelledError,
+  CodeBuddyTimeoutError,
+  listCodeBuddyModels,
+} from "./codebuddy.js";
 
-const host = process.env.HY3_PROXY_HOST || "127.0.0.1";
-const port = parsePositiveInteger(process.env.HY3_PROXY_PORT, 8787);
+const host = readProxySetting("HOST") || "127.0.0.1";
+const port = parsePositiveInteger(readProxySetting("PORT"), 8787);
 const requestTimeoutMs = parsePositiveInteger(
-  process.env.HY3_PROXY_TIMEOUT_MS,
+  readProxySetting("TIMEOUT_MS"),
   300_000,
 );
 const maxBodyBytes = parsePositiveInteger(
-  process.env.HY3_PROXY_MAX_BODY_BYTES,
+  readProxySetting("MAX_BODY_BYTES"),
   2 * 1024 * 1024,
 );
-const proxyToken = process.env.HY3_PROXY_TOKEN || "";
+const proxyToken = readProxySetting("TOKEN") || "";
 
 if (!isLoopback(host) && !proxyToken) {
   console.error(
-    "Refusing to listen on a non-loopback address without HY3_PROXY_TOKEN.",
+    "Refusing to listen on a non-loopback address without CODEBUDDY_PROXY_TOKEN.",
   );
   process.exit(1);
 }
@@ -43,22 +48,23 @@ const server = createServer(async (request, response) => {
     if (request.method === "GET" && url.pathname === "/health") {
       return sendJson(response, 200, {
         status: "ok",
-        service: "codebuddy-hy3-local-proxy",
-        model: "hy3",
+        service: "codebuddy-local-gateway",
+        default_model: "hy3",
       });
     }
 
     if (request.method === "GET" && url.pathname === "/v1/models") {
+      const models = await listCodeBuddyModels();
       return sendJson(response, 200, {
         object: "list",
-        data: [
-          {
-            id: "hy3",
-            object: "model",
-            created: 0,
-            owned_by: "codebuddy-local",
-          },
-        ],
+        data: models.map((model) => ({
+          id: model.id,
+          object: "model",
+          created: 0,
+          owned_by: "codebuddy-local",
+          name: model.displayName,
+          ...(model.description ? { description: model.description } : {}),
+        })),
       });
     }
 
@@ -83,14 +89,21 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    const status = error instanceof HttpError ? error.status : 500;
+    const status =
+      error instanceof HttpError
+        ? error.status
+        : error instanceof CodeBuddyTimeoutError
+          ? 504
+          : error instanceof CodeBuddyCancelledError
+            ? 499
+            : 500;
     const message = error instanceof Error ? error.message : String(error);
     sendError(
       response,
       status,
       message,
       status >= 500 ? "server_error" : "invalid_request_error",
-      status >= 500 ? "hy3_bridge_error" : "invalid_request",
+      status >= 500 ? "codebuddy_bridge_error" : "invalid_request",
     );
   }
 });
@@ -100,11 +113,11 @@ server.headersTimeout = 15_000;
 
 server.listen(port, host, () => {
   console.error(
-    `CodeBuddy Hy3 OpenAI-compatible proxy listening on http://${host}:${port}/v1`,
+    `CodeBuddy OpenAI-compatible proxy listening on http://${host}:${port}/v1`,
   );
   if (!proxyToken) {
     console.error(
-      "HY3_PROXY_TOKEN is not set; only local processes can reach the loopback listener.",
+      "CODEBUDDY_PROXY_TOKEN is not set; only local processes can reach the loopback listener.",
     );
   }
 });
@@ -112,9 +125,9 @@ server.listen(port, host, () => {
 async function handleChatCompletion(body, request, response, requestId) {
   validateChatRequest(body);
 
+  const selectedModel = body.model || "hy3";
   const { prompt, systemPrompt } = convertMessages(body.messages, body.response_format);
   const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), requestTimeoutMs);
 
   response.on("close", () => {
     if (!response.writableEnded) {
@@ -124,22 +137,27 @@ async function handleChatCompletion(body, request, response, requestId) {
 
   let result;
   try {
-    result = await askHy3({
+    result = await askCodeBuddy({
       prompt,
+      model: selectedModel,
       systemPrompt,
       effort: normalizeEffort(body.reasoning_effort),
-      abortController,
+      signal: abortController.signal,
+      timeoutMs: requestTimeoutMs,
     });
-  } finally {
-    clearTimeout(timeout);
-  }
-
-  if (abortController.signal.aborted) {
-    throw new HttpError(499, "Request was cancelled or timed out");
+  } catch (error) {
+    if (error instanceof CodeBuddyTimeoutError) {
+      throw new HttpError(504, error.message);
+    }
+    if (error instanceof CodeBuddyCancelledError) {
+      throw new HttpError(499, error.message);
+    }
+    throw error;
   }
 
   const created = Math.floor(Date.now() / 1000);
   const usage = toOpenAiUsage(result.usage);
+  const responseModel = result.model || selectedModel;
 
   if (body.stream === true) {
     response.writeHead(200, {
@@ -153,7 +171,7 @@ async function handleChatCompletion(body, request, response, requestId) {
       id: requestId,
       object: "chat.completion.chunk",
       created,
-      model: "hy3",
+      model: responseModel,
       choices: [
         {
           index: 0,
@@ -166,7 +184,7 @@ async function handleChatCompletion(body, request, response, requestId) {
       id: requestId,
       object: "chat.completion.chunk",
       created,
-      model: "hy3",
+      model: responseModel,
       choices: [
         {
           index: 0,
@@ -179,7 +197,7 @@ async function handleChatCompletion(body, request, response, requestId) {
       id: requestId,
       object: "chat.completion.chunk",
       created,
-      model: "hy3",
+      model: responseModel,
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
       ...(body.stream_options?.include_usage ? { usage } : {}),
     });
@@ -191,7 +209,7 @@ async function handleChatCompletion(body, request, response, requestId) {
     id: requestId,
     object: "chat.completion",
     created,
-    model: "hy3",
+    model: responseModel,
     choices: [
       {
         index: 0,
@@ -211,8 +229,14 @@ function validateChatRequest(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "Request body must be a JSON object");
   }
-  if (body.model !== undefined && body.model !== "hy3") {
-    throw new HttpError(400, `Unsupported model: ${body.model}`);
+  if (
+    body.model !== undefined &&
+    (typeof body.model !== "string" ||
+      !body.model.trim() ||
+      body.model.length > 200 ||
+      /[\r\n\0]/u.test(body.model))
+  ) {
+    throw new HttpError(400, "model must be a valid CodeBuddy model ID");
   }
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     throw new HttpError(400, "messages must be a non-empty array");
@@ -223,7 +247,7 @@ function validateChatRequest(body) {
   if (Array.isArray(body.tools) && body.tools.length > 0) {
     throw new HttpError(
       400,
-      "External tool/function calling cannot be transparently forwarded through the CodeBuddy Agent SDK. Use the MCP ask_hy3 bridge for agent delegation.",
+      "External tool/function calling cannot be transparently forwarded through the CodeBuddy Agent SDK. Use the MCP ask_codebuddy bridge for agent delegation.",
     );
   }
   if (
@@ -409,6 +433,13 @@ function parsePositiveInteger(value, fallback) {
     process.exit(1);
   }
   return parsed;
+}
+
+function readProxySetting(suffix) {
+  return (
+    process.env[`CODEBUDDY_PROXY_${suffix}`] ??
+    process.env[`HY3_PROXY_${suffix}`]
+  );
 }
 
 function isLoopback(value) {
