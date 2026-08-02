@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -6,9 +7,11 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const cliPath = fileURLToPath(
   new URL("../bin/hy3-local-gateway.mjs", import.meta.url),
 );
+const useGlobalCommand = process.argv.includes("--global-command");
 const transport = new StdioClientTransport({
-  command: process.execPath,
-  args: [cliPath, "mcp"],
+  command: useGlobalCommand ? "hy3-local-gateway" : process.execPath,
+  args: useGlobalCommand ? ["mcp"] : [cliPath, "mcp"],
+  ...(useGlobalCommand ? { cwd: tmpdir() } : {}),
   env: {
     CODEBUDDY_MODELS: "hy3,test-local-model",
   },
@@ -48,7 +51,9 @@ try {
   if (!text.includes("hy3") || !text.includes("test-local-model")) {
     throw new Error(`Unexpected model list: ${text}`);
   }
-  process.stdout.write("MCP_PROTOCOL_OK\n");
+  process.stdout.write(
+    `${useGlobalCommand ? "MCP_GLOBAL_PROTOCOL_OK" : "MCP_PROTOCOL_OK"}\n`,
+  );
 } finally {
   await client.close();
 }

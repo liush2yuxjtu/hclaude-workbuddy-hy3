@@ -26,7 +26,10 @@
     "test:hy3": "node scripts/smoke.mjs",
     "test:model": "node scripts/smoke.mjs",
     "test:mcp": "node scripts/test-mcp.mjs",
-    "test:proxy": "node scripts/test-proxy.mjs"
+    "test:proxy": "node scripts/test-proxy.mjs",
+    "test:global:mcp": "node scripts/test-mcp.mjs --global-command",
+    "test:global:models": "node scripts/test-proxy.mjs --global-command --live-models",
+    "test:global:chat": "node scripts/test-proxy.mjs --global-command --live-models"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

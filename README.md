@@ -268,4 +268,12 @@ npm test
 npm run test:hy3
 ```
 
+从系统临时目录验证全局安装，不依赖源码路径：
+
+```bash
+npm run test:global:mcp
+npm run test:global:models
+npm run test:global:chat -- --chat-model=glm-5.1
+```
+
 所有真实模型调用都会消耗当前登录 CodeBuddy 账号对应的额度。

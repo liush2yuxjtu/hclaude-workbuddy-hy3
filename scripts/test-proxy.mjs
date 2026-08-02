@@ -1,11 +1,16 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const cliPath = fileURLToPath(
   new URL("../bin/hy3-local-gateway.mjs", import.meta.url),
 );
 const useLiveModels = process.argv.includes("--live-models");
+const useGlobalCommand = process.argv.includes("--global-command");
+const chatModel = process.argv
+  .find((argument) => argument.startsWith("--chat-model="))
+  ?.slice("--chat-model=".length);
 const port = await reservePort();
 let stderr = "";
 const childEnv = {
@@ -18,10 +23,15 @@ if (useLiveModels) {
   childEnv.CODEBUDDY_MODELS = "hy3,claude-test-model";
 }
 
-const child = spawn(process.execPath, [cliPath, "proxy"], {
-  env: childEnv,
-  stdio: ["ignore", "ignore", "pipe"],
-});
+const child = spawn(
+  useGlobalCommand ? "hy3-local-gateway" : process.execPath,
+  useGlobalCommand ? ["proxy"] : [cliPath, "proxy"],
+  {
+    env: childEnv,
+    ...(useGlobalCommand ? { cwd: tmpdir() } : {}),
+    stdio: ["ignore", "ignore", "pipe"],
+  },
+);
 child.stderr.setEncoding("utf8");
 child.stderr.on("data", (chunk) => {
   stderr += chunk;
@@ -47,8 +57,28 @@ try {
     throw new Error(`Unexpected /v1/models response: ${JSON.stringify(models)}`);
   }
 
+  if (chatModel) {
+    const completion = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer ignored-local-key",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: chatModel,
+        messages: [{ role: "user", content: "只回复 GLOBAL_PROXY_OK" }],
+      }),
+    }).then(readJson);
+    const content = completion.choices?.[0]?.message?.content;
+    if (completion.model !== chatModel || content !== "GLOBAL_PROXY_OK") {
+      throw new Error(
+        `Unexpected chat completion response: ${JSON.stringify(completion)}`,
+      );
+    }
+  }
+
   process.stdout.write(
-    `${useLiveModels ? "OPENAI_LIVE_MODELS_OK" : "OPENAI_MODELS_OK"} ${ids.length}\n`,
+    `${useGlobalCommand ? "GLOBAL_" : ""}${useLiveModels ? "OPENAI_LIVE_MODELS_OK" : "OPENAI_MODELS_OK"} ${ids.length}${chatModel ? ` CHAT_OK ${chatModel}` : ""}\n`,
   );
 } finally {
   child.kill("SIGTERM");
