@@ -17,7 +17,10 @@ Hy3。核心实现在 [src/codebuddy.js](src/codebuddy.js)，`ask_hy3` 只是兼
 - 使用当前系统用户运行过 `codebuddy` 并完成登录。
 - CodeBuddy 的 `/model` 菜单中能够看到并使用所需模型。
 
-推荐直接从 GitHub 全局安装：
+支持全局安装和源码运行两种方式。无论选择哪一种，都必须先执行对应的 npm 安装
+命令，不能跳过安装步骤。
+
+方式一：从 GitHub 全局安装：
 
 ```bash
 npm install --global github:Embracecactus/hy3-local-gateway
@@ -29,11 +32,20 @@ npm install --global github:Embracecactus/hy3-local-gateway
 hy3-local-gateway --help
 ```
 
-如果需要参与开发，也可以克隆仓库后安装并链接本地命令：
+方式二：克隆源码并安装项目依赖：
 
 ```bash
+git clone https://github.com/Embracecactus/hy3-local-gateway.git
+cd hy3-local-gateway
 npm install
-npm link
+```
+
+源码首次运行前必须执行 `npm install`；`package-lock.json` 更新后也应再次执行。跳过
+该步骤会因缺少依赖而启动失败。安装完成后可按用途选择一个 npm 启动脚本：
+
+```bash
+npm run start:mcp
+npm run start:proxy
 ```
 
 ## 功能一：MCP 桥接
@@ -47,10 +59,17 @@ MCP Server 通过 stdio 提供三个工具：
 模型在这些入口中不能读取文件、执行命令或修改项目。调用方需要先读取必要上下文，
 再把相关代码和任务完整放进 `prompt`。
 
-Codex 全局注册：
+Codex 使用全局安装的命令注册：
 
 ```bash
 codex mcp add codebuddy-local -- hy3-local-gateway mcp
+```
+
+使用源码注册时，请先在仓库根目录执行 `npm install`，再运行下面的命令；它会记录
+当前源码的绝对路径：
+
+```bash
+codex mcp add codebuddy-local -- node "$PWD/src/server.mjs"
 ```
 
 查看注册状态：
@@ -68,7 +87,7 @@ codex mcp get codebuddy-local
 
 原来已经注册为 `hy3-local` 的配置不需要修改，`ask_hy3` 仍然可用。
 
-其他 MCP Host 使用相同的 stdio 配置：
+其他 MCP Host 使用全局命令时采用相同的 stdio 配置：
 
 ```json
 {
@@ -77,12 +96,13 @@ codex mcp get codebuddy-local
 }
 ```
 
-手动启动或测试：
+源码方式则将 `command` 设为 `node`，并把参数改成源码中 `src/server.mjs` 的绝对
+路径。手动启动或测试：
 
 ```bash
 hy3-local-gateway mcp
 
-# 在源码仓库中开发时：
+# 源码方式（先执行 npm install）
 npm run start:mcp
 npm run test:mcp
 ```
@@ -94,7 +114,7 @@ npm run test:mcp
 ```bash
 hy3-local-gateway proxy
 
-# 在源码仓库中开发时：
+# 源码方式（先执行 npm install）
 npm run start:proxy
 ```
 
@@ -107,7 +127,8 @@ Default model: hy3
 ```
 
 默认只监听回环地址，不校验入站 API Key。这里的 `local-placeholder` 只是满足部分
-客户端的必填校验，不参与上游 CodeBuddy 认证。
+客户端的必填校验，不参与上游 CodeBuddy 认证。CC Switch 中不能留空，必须填写
+`local-placeholder` 或实际配置的 `CODEBUDDY_PROXY_TOKEN`。
 
 ### 接口
 
@@ -182,6 +203,9 @@ API Key: local-placeholder
 API Format: OpenAI Chat Completions
 ```
 
+**API Key 是必填项，不能留空。** 默认启动方式下填写 `local-placeholder`；如果启动
+proxy 时设置了 `CODEBUDDY_PROXY_TOKEN`，这里必须填写完全相同的值。
+
 点击模型输入框旁的“获取模型”按钮，即可读取本机 CodeBuddy 当前账号的模型列表。
 本项目暂不实现 OpenAI Responses API；给 Codex 配置供应商时应选择 Chat Completions
 格式，或者使用 CC Switch 提供的本地协议转换功能。
@@ -192,12 +216,18 @@ API Format: OpenAI Chat Completions
 
 ```bash
 CODEBUDDY_PROXY_PORT=9000 hy3-local-gateway proxy
+
+# 源码方式
+CODEBUDDY_PROXY_PORT=9000 npm run start:proxy
 ```
 
 设置本地访问令牌：
 
 ```bash
 CODEBUDDY_PROXY_TOKEN='请换成随机长字符串' hy3-local-gateway proxy
+
+# 源码方式
+CODEBUDDY_PROXY_TOKEN='请换成随机长字符串' npm run start:proxy
 ```
 
 设置令牌后，请求必须携带：
@@ -229,6 +259,9 @@ Authorization: Bearer 请换成随机长字符串
 
 ```bash
 CODEBUDDY_MODELS='hy3,另一个模型ID' hy3-local-gateway proxy
+
+# 源码方式
+CODEBUDDY_MODELS='hy3,另一个模型ID' npm run start:proxy
 ```
 
 如果监听地址不是回环地址，程序会强制要求配置 `CODEBUDDY_PROXY_TOKEN`。不建议将
