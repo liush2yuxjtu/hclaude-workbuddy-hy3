@@ -59,6 +59,38 @@ MCP Server 通过 stdio 提供三个工具：
 模型在这些入口中不能读取文件、执行命令或修改项目。调用方需要先读取必要上下文，
 再把相关代码和任务完整放进 `prompt`。
 
+### 图片支持（多模态）
+
+`ask_codebuddy` 和 `ask_hy3` 支持通过 `images` 参数把图片一起发给支持多模态的模型
+（如 Hy3、GLM-5V 等）。`images` 是一个字符串数组，每项可以是：
+
+- **Data URL**（例如 `data:image/png;base64,iVBOR...`）；
+- **http(s) 图片链接**（由模型后端抓取，仅接受 http/https，URL 最长 8192 字符）；
+- **本地文件路径**（例如 `/path/to/photo.webp`，由网关读取并转成 base64）。
+
+一次最多传 8 张。示例：
+
+```json
+{
+  "prompt": "请描述这张图片的内容。",
+  "images": ["/path/to/photo.webp", "data:image/png;base64,iVBOR..."]
+}
+```
+
+校验与限制：
+
+- 只支持 **JPEG、PNG、GIF、WebP**。不支持的媒体类型、无效的 base64、内容与声明
+  类型不符的图片会被直接拒绝，并返回包含图片序号和原因的错误（不会静默丢弃后发纯文本）。
+- 单张图片解码后默认不超过 **5 MiB**，可用环境变量 `CODEBUDDY_IMAGE_MAX_BYTES` 调整；
+  一次请求所有图片解码后合计默认不超过 **16 MiB**，可用 `CODEBUDDY_IMAGE_TOTAL_MAX_BYTES`
+  调整。stdio 传输缓冲按总量上限自动放大，避免大请求在传输层被截断。
+- **本地文件路径默认禁用**（防止模型生成任意路径读取本机文件）。如需启用，设置
+  `CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS=1`。启用后仍要求：路径不超过 4096 字符、
+  必须是常规文件（非目录）、扩展名属于上表、文件内容与扩展名一致（魔数校验）。
+
+如果模型本身不支持图片，SDK 可能会拒绝图片内容，导致整个调用失败（不会自动退回
+纯文本），具体取决于模型行为。
+
 Codex 使用全局安装的命令注册：
 
 ```bash
@@ -277,7 +309,7 @@ CODEBUDDY_MODELS='hy3,另一个模型ID' npm run start:proxy
   不是逐 token 输出。
 - 支持 `reasoning_effort` 的 `low`、`medium`、`high`、`xhigh`。
 - 支持 `response_format: {"type": "text"}` 和 `json_object`。
-- 不支持图片、音频等非文本内容。
+- 反代接口仅支持文本消息（图片请走 MCP 入口的 `images` 参数）。
 - 不支持外部 `tools` / Function Calling；这类请求会返回明确的 HTTP 400。
 - 不提供 OpenAI Responses API。
 

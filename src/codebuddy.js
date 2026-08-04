@@ -1,3 +1,6 @@
+import { readFileSync, statSync } from "node:fs";
+import { extname } from "node:path";
+
 import {
   query,
   unstable_v2_createSession as createSession,
@@ -41,6 +44,7 @@ export async function askCodeBuddy({
   model = DEFAULT_MODEL,
   systemPrompt,
   effort,
+  images,
   signal,
   abortController,
   timeoutMs = readPositiveInteger(
@@ -65,7 +69,7 @@ export async function askCodeBuddy({
 
   try {
     const response = query({
-      prompt,
+      prompt: buildPrompt(prompt, images),
       options: {
         model: selectedModel,
         maxTurns: 1,
@@ -213,6 +217,272 @@ async function discoverCodeBuddyModels(timeoutMs) {
   } finally {
     abort.cleanup();
     session.close();
+  }
+}
+
+
+const IMAGE_MEDIA_TYPES = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+const SUPPORTED_IMAGE_MEDIA_TYPES = new Set(Object.values(IMAGE_MEDIA_TYPES));
+
+// Per-image decoded byte cap. Read at call time so it can be raised/lowered
+// via CODEBUDDY_IMAGE_MAX_BYTES without restarting the process.
+export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const IMAGE_TOTAL_MAX_BYTES = 16 * 1024 * 1024;
+export const MAX_LOCAL_IMAGE_PATH_LENGTH = 4096;
+export const MAX_IMAGE_URL_LENGTH = 8192;
+// Ceiling for a single image string in the MCP schema, sized to the base64 of
+// one max-size image (plus data-URL prefix headroom) so a valid request always
+// fits the stdio buffer. The real per-image bound is the decoded byte limit
+// enforced by parseImageSource.
+export const MAX_IMAGE_STRING_LENGTH =
+  Math.ceil((IMAGE_MAX_BYTES * 4) / 3) + 512;
+
+function imageMaxBytes() {
+  return readPositiveInteger(
+    process.env.CODEBUDDY_IMAGE_MAX_BYTES,
+    IMAGE_MAX_BYTES,
+  );
+}
+
+export function imageTotalMaxBytes() {
+  return readPositiveInteger(
+    process.env.CODEBUDDY_IMAGE_TOTAL_MAX_BYTES,
+    IMAGE_TOTAL_MAX_BYTES,
+  );
+}
+
+function base64DecodedLength(value) {
+  let length = Math.floor((value.length * 3) / 4);
+  if (value.endsWith("==")) {
+    length -= 2;
+  } else if (value.endsWith("=")) {
+    length -= 1;
+  }
+  return length;
+}
+
+function allowLocalImagePaths() {
+  return /^(1|true|yes|on)$/i.test(
+    process.env.CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS || "",
+  );
+}
+
+/**
+ * Build the prompt passed to the CodeBuddy SDK.
+ *
+ * Without images this is the plain prompt string. With images it becomes an
+ * async iterable of a single user message whose content blocks carry both the
+ * text prompt and one image block per image, so multimodal models can actually
+ * see the pictures. Images may be data URLs, http(s) URLs, or (only when
+ * CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS is enabled) local file paths. Invalid or
+ * oversized inputs are rejected with an error naming the offending image
+ * rather than silently dropped.
+ */
+export function buildPrompt(prompt, images) {
+  if (!images || images.length === 0) {
+    return prompt;
+  }
+
+  const content = [{ type: "text", text: prompt }];
+  const totalMaxBytes = imageTotalMaxBytes();
+  let totalBytes = 0;
+  images.forEach((image, index) => {
+    const source = parseImageSource(image, index);
+    content.push({ type: "image", source });
+    if (source.type === "base64") {
+      totalBytes += base64DecodedLength(source.data);
+      if (totalBytes > totalMaxBytes) {
+        throw new Error(
+          `Images exceed the total ${totalMaxBytes}-byte decoded limit`,
+        );
+      }
+    }
+  });
+
+  return (async function* () {
+    yield {
+      type: "user",
+      session_id: "",
+      message: { role: "user", content },
+      parent_tool_use_id: null,
+    };
+  })();
+}
+
+export function parseImageSource(image, index = 0) {
+  const invalid = (reason) => {
+    throw new Error(`Invalid image #${index + 1}: ${reason}`);
+  };
+
+  if (typeof image === "string") {
+    const value = image.trim();
+    if (!value) {
+      return invalid("value is empty");
+    }
+    if (value.startsWith("data:")) {
+      return parseDataUrlSource(value, invalid);
+    }
+    if (/^https?:\/\//.test(value)) {
+      if (value.length > MAX_IMAGE_URL_LENGTH) {
+        return invalid(`URL exceeds ${MAX_IMAGE_URL_LENGTH} characters`);
+      }
+      return { type: "url", url: value };
+    }
+    return parseLocalFileSource(value, invalid);
+  }
+
+  if (image && typeof image === "object") {
+    if (typeof image.url === "string" && image.url.trim()) {
+      const url = image.url.trim();
+      if (!/^https?:\/\//.test(url)) {
+        return invalid("url must be an http(s) URL");
+      }
+      if (url.length > MAX_IMAGE_URL_LENGTH) {
+        return invalid(`URL exceeds ${MAX_IMAGE_URL_LENGTH} characters`);
+      }
+      return { type: "url", url };
+    }
+    if (typeof image.data === "string" && image.data) {
+      const mediaType =
+        typeof image.media_type === "string" ? image.media_type.trim() : "";
+      return validateBase64Source(mediaType, image.data, invalid);
+    }
+    return invalid(
+      "unsupported image object (expected { url } or { media_type, data })",
+    );
+  }
+
+  return invalid("must be a string or an image object");
+}
+
+function parseDataUrlSource(value, invalid) {
+  const match = /^data:([^,]*);base64,([\s\S]*)$/.exec(value);
+  if (!match) {
+    return invalid("malformed data URL (expected data:<mime>;base64,<data>)");
+  }
+  const mediaType = match[1].split(";")[0].trim() || "text/plain";
+  return validateBase64Source(mediaType, match[2], invalid);
+}
+
+function validateBase64Source(mediaType, data, invalid) {
+  mediaType = mediaType.toLowerCase();
+  if (!SUPPORTED_IMAGE_MEDIA_TYPES.has(mediaType)) {
+    return invalid(
+      `unsupported media type "${mediaType}" (supported: ${[...SUPPORTED_IMAGE_MEDIA_TYPES].join(", ")})`,
+    );
+  }
+  const normalized = data.replace(/[\r\n\t ]/g, "");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized)) {
+    return invalid("data is not valid base64");
+  }
+  const buffer = Buffer.from(normalized, "base64");
+  const maxBytes = imageMaxBytes();
+  if (buffer.length > maxBytes) {
+    return invalid(
+      `image is ${buffer.length} bytes, exceeding the ${maxBytes}-byte limit`,
+    );
+  }
+  if (!matchesImageMagic(buffer, mediaType)) {
+    return invalid(`bytes do not match the declared type ${mediaType}`);
+  }
+  return { type: "base64", media_type: mediaType, data: normalized };
+}
+
+function parseLocalFileSource(path, invalid) {
+  if (!allowLocalImagePaths()) {
+    return invalid(
+      "local file paths are disabled; use a data: or http(s) URL, or set CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS=1 to enable them",
+    );
+  }
+  if (path.length > MAX_LOCAL_IMAGE_PATH_LENGTH) {
+    return invalid(
+      `local path exceeds ${MAX_LOCAL_IMAGE_PATH_LENGTH} characters`,
+    );
+  }
+  const mediaType = IMAGE_MEDIA_TYPES[extname(path).toLowerCase()];
+  if (!mediaType) {
+    return invalid(
+      `unsupported file extension (supported: ${Object.keys(IMAGE_MEDIA_TYPES).join(", ")})`,
+    );
+  }
+  let stats;
+  try {
+    stats = statSync(path);
+  } catch (error) {
+    return invalid(`cannot read local file: ${error.message}`);
+  }
+  if (!stats.isFile()) {
+    return invalid("local path is not a regular file");
+  }
+  const maxBytes = imageMaxBytes();
+  if (stats.size > maxBytes) {
+    return invalid(
+      `file is ${stats.size} bytes, exceeding the ${maxBytes}-byte limit`,
+    );
+  }
+  let buffer;
+  try {
+    buffer = readFileSync(path);
+  } catch (error) {
+    return invalid(`cannot read local file: ${error.message}`);
+  }
+  if (!matchesImageMagic(buffer, mediaType)) {
+    return invalid("file content does not match its extension");
+  }
+  return {
+    type: "base64",
+    media_type: mediaType,
+    data: buffer.toString("base64"),
+  };
+}
+
+function matchesImageMagic(buffer, mediaType) {
+  if (!Buffer.isBuffer(buffer)) {
+    return false;
+  }
+  switch (mediaType) {
+    case "image/jpeg":
+      return (
+        buffer.length >= 3 &&
+        buffer[0] === 0xff &&
+        buffer[1] === 0xd8 &&
+        buffer[2] === 0xff
+      );
+    case "image/png":
+      return (
+        buffer.length >= 8 &&
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47 &&
+        buffer[4] === 0x0d &&
+        buffer[5] === 0x0a &&
+        buffer[6] === 0x1a &&
+        buffer[7] === 0x0a
+      );
+    case "image/gif":
+      return (
+        buffer.length >= 6 &&
+        buffer.toString("ascii", 0, 3) === "GIF" &&
+        buffer[3] === 0x38 &&
+        (buffer[4] === 0x37 || buffer[4] === 0x39) &&
+        buffer[5] === 0x61
+      );
+    case "image/webp":
+      return (
+        buffer.length >= 12 &&
+        buffer.toString("ascii", 0, 4) === "RIFF" &&
+        buffer.toString("ascii", 8, 12) === "WEBP"
+      );
+    default:
+      return false;
   }
 }
 

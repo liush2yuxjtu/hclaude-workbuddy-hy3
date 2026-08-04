@@ -1,15 +1,26 @@
+import { readFileSync } from "node:fs";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod/v4";
 
-import { askCodeBuddy, listCodeBuddyModels } from "./codebuddy.js";
+import {
+  askCodeBuddy,
+  listCodeBuddyModels,
+  MAX_IMAGE_STRING_LENGTH,
+  imageTotalMaxBytes,
+} from "./codebuddy.js";
 import { askHy3 } from "./hy3.js";
+
+const PACKAGE_JSON = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+);
 
 function createServer() {
   const server = new McpServer(
     {
       name: "codebuddy-local-gateway",
-      version: "0.2.0",
+      version: PACKAGE_JSON.version,
     },
     {
       instructions:
@@ -68,12 +79,13 @@ function createServer() {
         openWorldHint: true,
       },
     },
-    async ({ prompt, model, systemPrompt }, context) => {
+    async ({ prompt, model, systemPrompt, images }, context) => {
       try {
         const result = await askCodeBuddy({
           prompt,
           model,
           systemPrompt,
+          images,
           signal: context.signal,
         });
         return toolSuccess(result);
@@ -97,11 +109,12 @@ function createServer() {
         openWorldHint: true,
       },
     },
-    async ({ prompt, systemPrompt }, context) => {
+    async ({ prompt, systemPrompt, images }, context) => {
       try {
         const result = await askHy3({
           prompt,
           systemPrompt,
+          images,
           signal: context.signal,
         });
         return toolSuccess(result);
@@ -114,7 +127,17 @@ function createServer() {
   return server;
 }
 
-const transport = new StdioServerTransport();
+// The stdio read buffer must fit an entire request in memory. Scale it from
+// the total image byte budget (base64 inflation plus headroom for the prompt
+// and JSON overhead); read at startup so a CODEBUDDY_IMAGE_TOTAL_MAX_BYTES
+// override is honored.
+const maxBufferSize =
+  Math.ceil((imageTotalMaxBytes() * 4) / 3) + 2 * 1024 * 1024;
+const transport = new StdioServerTransport(
+  process.stdin,
+  process.stdout,
+  { maxBufferSize },
+);
 await createServer().connect(transport);
 console.error("codebuddy-local-gateway MCP server is ready on stdio");
 
@@ -142,6 +165,13 @@ function delegationInputSchema({ includeModel }) {
       .max(20_000)
       .optional()
       .describe("Optional role or output-format instructions for the model."),
+    images: z
+      .array(z.string().min(1).max(MAX_IMAGE_STRING_LENGTH))
+      .max(8)
+      .optional()
+      .describe(
+        "Optional images to attach to the prompt. Each may be an http(s) URL, a data URL (JPEG/PNG/GIF/WebP), or a local file path (only when CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS=1; JPEG/PNG/GIF/WebP). Images are capped at the decoded byte limit per image (default 5 MiB) and a total decoded limit across images (default 16 MiB).",
+      ),
   });
 }
 
