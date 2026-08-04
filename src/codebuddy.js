@@ -237,17 +237,21 @@ export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const IMAGE_TOTAL_MAX_BYTES = 16 * 1024 * 1024;
 export const MAX_LOCAL_IMAGE_PATH_LENGTH = 4096;
 export const MAX_IMAGE_URL_LENGTH = 8192;
-// Ceiling for a single image string in the MCP schema, sized to the base64 of
-// one max-size image (plus data-URL prefix headroom) so a valid request always
-// fits the stdio buffer. The real per-image bound is the decoded byte limit
-// enforced by parseImageSource.
-export const MAX_IMAGE_STRING_LENGTH =
-  Math.ceil((IMAGE_MAX_BYTES * 4) / 3) + 512;
 
-function imageMaxBytes() {
+export function imageMaxBytes() {
   return readPositiveInteger(
     process.env.CODEBUDDY_IMAGE_MAX_BYTES,
     IMAGE_MAX_BYTES,
+  );
+}
+
+export function maxImageStringLength() {
+  const maxDecodedBytes = Math.min(imageMaxBytes(), imageTotalMaxBytes());
+  const maxDataUrlLength = Math.ceil((maxDecodedBytes * 4) / 3) + 512;
+  return Math.max(
+    maxDataUrlLength,
+    MAX_LOCAL_IMAGE_PATH_LENGTH,
+    MAX_IMAGE_URL_LENGTH,
   );
 }
 
@@ -326,10 +330,10 @@ export function parseImageSource(image, index = 0) {
     if (!value) {
       return invalid("value is empty");
     }
-    if (value.startsWith("data:")) {
+    if (/^data:/i.test(value)) {
       return parseDataUrlSource(value, invalid);
     }
-    if (/^https?:\/\//.test(value)) {
+    if (/^https?:\/\//i.test(value)) {
       if (value.length > MAX_IMAGE_URL_LENGTH) {
         return invalid(`URL exceeds ${MAX_IMAGE_URL_LENGTH} characters`);
       }
@@ -341,7 +345,7 @@ export function parseImageSource(image, index = 0) {
   if (image && typeof image === "object") {
     if (typeof image.url === "string" && image.url.trim()) {
       const url = image.url.trim();
-      if (!/^https?:\/\//.test(url)) {
+      if (!/^https?:\/\//i.test(url)) {
         return invalid("url must be an http(s) URL");
       }
       if (url.length > MAX_IMAGE_URL_LENGTH) {
@@ -363,7 +367,7 @@ export function parseImageSource(image, index = 0) {
 }
 
 function parseDataUrlSource(value, invalid) {
-  const match = /^data:([^,]*);base64,([\s\S]*)$/.exec(value);
+  const match = /^data:([^,]*);base64,([\s\S]*)$/i.exec(value);
   if (!match) {
     return invalid("malformed data URL (expected data:<mime>;base64,<data>)");
   }

@@ -81,9 +81,11 @@ MCP Server 通过 stdio 提供三个工具：
 
 - 只支持 **JPEG、PNG、GIF、WebP**。不支持的媒体类型、无效的 base64、内容与声明
   类型不符的图片会被直接拒绝，并返回包含图片序号和原因的错误（不会静默丢弃后发纯文本）。
-- 单张图片解码后默认不超过 **5 MiB**，可用环境变量 `CODEBUDDY_IMAGE_MAX_BYTES` 调整；
-  一次请求所有图片解码后合计默认不超过 **16 MiB**，可用 `CODEBUDDY_IMAGE_TOTAL_MAX_BYTES`
-  调整。stdio 传输缓冲按总量上限自动放大，避免大请求在传输层被截断。
+- Data URL 和本地图片单张解码后默认不超过 **5 MiB**，可用环境变量
+  `CODEBUDDY_IMAGE_MAX_BYTES` 调整；一次请求中这两类图片解码后合计默认不超过
+  **16 MiB**，可用 `CODEBUDDY_IMAGE_TOTAL_MAX_BYTES` 调整。stdio 传输缓冲按总量
+  上限自动放大，避免大请求在传输层被截断。URL 图片由模型后端抓取，其大小限制
+  取决于后端，不计入网关的解码总量。
 - **本地文件路径默认禁用**（防止模型生成任意路径读取本机文件）。如需启用，设置
   `CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS=1`。启用后仍要求：路径不超过 4096 字符、
   必须是常规文件（非目录）、扩展名属于上表、文件内容与扩展名一致（魔数校验）。

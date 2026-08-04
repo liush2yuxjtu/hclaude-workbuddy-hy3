@@ -14,6 +14,7 @@ const transport = new StdioClientTransport({
   ...(useGlobalCommand ? { cwd: tmpdir() } : {}),
   env: {
     CODEBUDDY_MODELS: "hy3,test-local-model",
+    CODEBUDDY_IMAGE_MAX_BYTES: String(8 * 1024 * 1024),
   },
 });
 const client = new Client({
@@ -52,14 +53,14 @@ try {
     throw new Error(`Unexpected model list: ${text}`);
   }
 
-  // Multi-image transport test: a single request larger than the default
-  // 10 MiB stdio buffer must still be accepted (the server raises
-  // maxBufferSize), so the failure is a clean image-validation error rather
-  // than a dropped connection. The payloads are valid PNG data URLs holding
-  // 4.5 MiB of 'A' bytes — under the per-image limit, over the old buffer.
+  // Multi-image transport and configured-limit test: each 6 MiB payload is
+  // above the default per-image limit but below the configured 8 MiB limit,
+  // and the combined request is larger than the SDK's default 10 MiB stdio
+  // buffer. It must reach image validation and fail on the deliberately wrong
+  // PNG signature instead of schema validation or a dropped connection.
   {
     const bigImage = `data:image/png;base64,${Buffer.alloc(
-      4_500_000,
+      6 * 1024 * 1024,
       0x41,
     ).toString("base64")}`;
     const withTimeout = (promise, ms) => {
@@ -112,6 +113,11 @@ try {
     if (!errorText.includes("Invalid image")) {
       throw new Error(
         `Expected image validation error, got: ${errorText.slice(0, 200)}`,
+      );
+    }
+    if (/Too big|expected string to have <=/i.test(errorText)) {
+      throw new Error(
+        `Configured per-image limit was not reflected in the MCP schema: ${errorText.slice(0, 200)}`,
       );
     }
   }

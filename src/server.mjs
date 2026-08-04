@@ -7,8 +7,8 @@ import { z } from "zod/v4";
 import {
   askCodeBuddy,
   listCodeBuddyModels,
-  MAX_IMAGE_STRING_LENGTH,
   imageTotalMaxBytes,
+  maxImageStringLength,
 } from "./codebuddy.js";
 import { askHy3 } from "./hy3.js";
 
@@ -166,11 +166,11 @@ function delegationInputSchema({ includeModel }) {
       .optional()
       .describe("Optional role or output-format instructions for the model."),
     images: z
-      .array(z.string().min(1).max(MAX_IMAGE_STRING_LENGTH))
+      .array(z.string().min(1).max(maxImageStringLength()))
       .max(8)
       .optional()
       .describe(
-        "Optional images to attach to the prompt. Each may be an http(s) URL, a data URL (JPEG/PNG/GIF/WebP), or a local file path (only when CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS=1; JPEG/PNG/GIF/WebP). Images are capped at the decoded byte limit per image (default 5 MiB) and a total decoded limit across images (default 16 MiB).",
+        "Optional images to attach to the prompt. Each may be an http(s) URL, a data URL (JPEG/PNG/GIF/WebP), or a local file path (only when CODEBUDDY_ALLOW_LOCAL_IMAGE_PATHS=1; JPEG/PNG/GIF/WebP). Inline and local images are capped at the decoded byte limit per image (default 5 MiB) and a total decoded limit across images (default 16 MiB); URL image sizes are enforced by the model backend.",
       ),
   });
 }

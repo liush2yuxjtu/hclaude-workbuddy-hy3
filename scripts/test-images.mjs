@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { buildPrompt } from "../src/codebuddy.js";
+import {
+  buildPrompt,
+  MAX_IMAGE_URL_LENGTH,
+  maxImageStringLength,
+} from "../src/codebuddy.js";
 
 // Minimal-but-magic-correct byte prefixes so magic-number validation has
 // something to check. The decoder only inspects the leading signature bytes.
@@ -55,6 +59,16 @@ assert.equal(
   "undefined images returns plain prompt",
 );
 
+// Lowering decoded byte limits must not make valid URL strings fail schema.
+process.env.CODEBUDDY_IMAGE_MAX_BYTES = "1";
+process.env.CODEBUDDY_IMAGE_TOTAL_MAX_BYTES = "1";
+try {
+  assert.equal(maxImageStringLength(), MAX_IMAGE_URL_LENGTH);
+} finally {
+  delete process.env.CODEBUDDY_IMAGE_MAX_BYTES;
+  delete process.env.CODEBUDDY_IMAGE_TOTAL_MAX_BYTES;
+}
+
 // --- data URLs ----------------------------------------------------------
 
 {
@@ -92,10 +106,10 @@ for (const [mime, bytes] of [
   assert.equal(content[1].source.media_type, "image/png");
 }
 
-// MIME types are case-insensitive and are normalized to lowercase
+// URI schemes and MIME types are case-insensitive; MIME is normalized.
 {
   const content = await promptContent(
-    buildPrompt("hi", [`data:image/PNG;base64,${b64(PNG_BYTES)}`]),
+    buildPrompt("hi", [`DATA:image/PNG;base64,${b64(PNG_BYTES)}`]),
   );
   assert.equal(content[1].source.media_type, "image/png");
 }
@@ -181,6 +195,14 @@ assert.throws(
   );
   assert.equal(content[1].source.type, "url");
   assert.equal(content[1].source.url, "https://example.com/a.png");
+}
+
+{
+  const content = await promptContent(
+    buildPrompt("hi", ["HTTPS://example.com/a.png"]),
+  );
+  assert.equal(content[1].source.type, "url");
+  assert.equal(content[1].source.url, "HTTPS://example.com/a.png");
 }
 
 assert.throws(
