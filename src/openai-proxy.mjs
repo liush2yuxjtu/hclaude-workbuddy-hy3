@@ -8,6 +8,10 @@ import {
   listCodeBuddyModels,
 } from "./codebuddy.js";
 import {
+  stripClientIdentityParts,
+  stripSystemReminderParts,
+} from "./openai-content.mjs";
+import {
   normalizeOpenAiTools,
   streamingToolCalls,
 } from "./openai-tools.mjs";
@@ -295,13 +299,18 @@ function convertMessages(messages, responseFormat, toolInstruction) {
     }
 
     if (message.role === "system" || message.role === "developer") {
-      systemParts.push(
-        textContent(message.content, `messages[${index}].content`),
+      const content = textContent(
+        stripClientIdentityParts(message.content),
+        `messages[${index}].content`,
       );
+      if (content) systemParts.push(content);
     } else if (message.role === "user") {
       conversation.push({
         role: "user",
-        content: textContent(message.content, `messages[${index}].content`),
+        content: textContent(
+          stripSystemReminderParts(message.content),
+          `messages[${index}].content`,
+        ),
       });
     } else if (message.role === "assistant") {
       const content = message.content === null || message.content === undefined
