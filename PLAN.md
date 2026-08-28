@@ -16,7 +16,7 @@ System Impact:
 - Gateway becomes the source of truth for external tool schemas and captured tool calls.
 - CPA owns protocol translation only; it has a dedicated loopback port, dedicated client key, no management API, and Claude cloak mode disabled.
 - Claude Code executes tools locally. Gateway never executes Claude tools or gains filesystem access.
-- A rollback script restores the prior gateway commit, command wrappers, LaunchAgent, and removes the dedicated CPA service.
+- A rollback script restores the prior command wrappers and gateway launcher, then unloads the dedicated CPA service. Git tags preserve both source states.
 
 Approach:
 
@@ -42,7 +42,15 @@ Verification:
 - `npm test`
 - `npm audit --omit=dev --audit-level=moderate`
 - Baseline E2E must fail on unsupported tools before implementation.
-- Final E2E must show actual Claude Code using model `hy3`, invoke `Read`, receive tool result, and return the sentinel.
+- Final E2E must show actual Claude Code using client alias `claude-sonnet-4-6` mapped to upstream `hy3`, invoke `Read`, receive tool result, and return the sentinel.
 - `hy3ctl health`, unauthorized gateway/CPA requests return 401, both listeners bind only `127.0.0.1`.
 - Restart both LaunchAgents and repeat text plus tool E2E.
 - Run rollback, verify old `hclaude` and text gateway, then re-apply the new stack and verify again.
+
+Result:
+
+- Red baseline: HTTP 400 on unsupported external tools.
+- Green E2E: `CLAUDE_CPA_HY3_TOOL_OK`, two turns, random file sentinel matched.
+- Active services: gateway `127.0.0.1:8787`, CPA `127.0.0.1:8788`; both reject unauthenticated model requests with 401.
+- Active command: `hclaude --version` reports Claude Code 2.1.247; `hy3ctl claude-live` and `hy3ctl claude-tools` pass.
+- Rollback and reapply were both executed successfully; post-reapply Claude text and `Read` checks pass.
