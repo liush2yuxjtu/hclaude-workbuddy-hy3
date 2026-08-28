@@ -1,0 +1,43 @@
+#!/bin/zsh
+set -euo pipefail
+
+cfg="$HOME/.config/hy3-stack"
+if ! curl --silent --fail --max-time 2 http://127.0.0.1:8788/healthz >/dev/null 2>&1; then
+  "$HOME/.local/bin/hy3ctl" start >/dev/null
+  curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 --max-time 2 \
+    http://127.0.0.1:8788/healthz >/dev/null
+fi
+
+token="$(<"$cfg/cpa.token")"
+model="claude-sonnet-4-6"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8788"
+export ANTHROPIC_API_KEY="$token"
+unset ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY 2>/dev/null || true
+export ANTHROPIC_MODEL="$model"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$model"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$model"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$model"
+export CLAUDE_CODE_SUBAGENT_MODEL="$model"
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"
+export DISABLE_TELEMETRY="1"
+export NO_PROXY="127.0.0.1,localhost,::1${NO_PROXY:+,$NO_PROXY}"
+export no_proxy="$NO_PROXY"
+
+system_prompt_file="${HCLAUDE_SYSTEM_PROMPT_FILE:-$cfg/hclaude-system.txt}"
+[[ -f "$system_prompt_file" ]] || { print -u2 "hclaude: missing system prompt file: $system_prompt_file"; exit 1; }
+
+for argument in "$@"; do
+  case "$argument" in
+    --permission-mode|--permission-mode=*|--dangerously-skip-permissions|--allow-dangerously-skip-permissions)
+      print -u2 "hclaude: permission mode is locked to bypassPermissions"
+      exit 2
+      ;;
+  esac
+done
+
+print -u2 "hclaude: real Claude Code, bypassPermissions only -> local CPA -> WorkBuddy Agent SDK -> HY3"
+exec "$HOME/.local/node/bin/claude" \
+  --system-prompt-file "$system_prompt_file" \
+  --model "$model" \
+  --dangerously-skip-permissions \
+  "$@"

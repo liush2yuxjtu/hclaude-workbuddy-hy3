@@ -1,0 +1,158 @@
+#!/bin/zsh
+set -euo pipefail
+
+cfg="$HOME/.config/hy3-stack"
+logs="$HOME/Library/Logs/hy3-stack"
+domain="gui/$(id -u)"
+gateway_label="com.example.hy3-gateway"
+cpa_label="com.example.hy3-cpa"
+gateway_plist="$HOME/Library/LaunchAgents/$gateway_label.plist"
+cpa_plist="$HOME/Library/LaunchAgents/$cpa_label.plist"
+gateway_url="http://127.0.0.1:8787"
+cpa_url="http://127.0.0.1:8788"
+
+gateway_token() { <"$cfg/gateway.token"; }
+cpa_token() { <"$cfg/cpa.token"; }
+loaded() { launchctl print "$domain/$1" >/dev/null 2>&1; }
+
+bootstrap() {
+  local label="$1" plist="$2"
+  if ! loaded "$label"; then
+    launchctl bootstrap "$domain" "$plist"
+  fi
+  launchctl kickstart "$domain/$label" 2>/dev/null || true
+}
+
+wait_gateway() {
+  curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 --max-time 2 \
+    -H "Authorization: Bearer $(gateway_token)" "$gateway_url/health" >/dev/null
+}
+
+wait_cpa() {
+  curl --silent --fail --retry 40 --retry-all-errors --retry-delay 1 --max-time 2 \
+    "$cpa_url/healthz" >/dev/null
+}
+
+start() {
+  bootstrap "$gateway_label" "$gateway_plist"
+  wait_gateway
+  bootstrap "$cpa_label" "$cpa_plist"
+  wait_cpa
+  health
+}
+
+stop() {
+  launchctl bootout "$domain/$cpa_label" 2>/dev/null || true
+  launchctl bootout "$domain/$gateway_label" 2>/dev/null || true
+  print "HY3 gateway and CPA stopped"
+}
+
+restart() {
+  bootstrap "$gateway_label" "$gateway_plist"
+  launchctl kickstart -k "$domain/$gateway_label"
+  wait_gateway
+  bootstrap "$cpa_label" "$cpa_plist"
+  launchctl kickstart -k "$domain/$cpa_label"
+  wait_cpa
+  health
+}
+
+service_status() {
+  local label="$1"
+  if ! loaded "$label"; then
+    print "$label: unloaded"
+    return 1
+  fi
+  local info state pid
+  info="$(launchctl print "$domain/$label")"
+  state="$(print -r -- "$info" | awk -F'= ' '/state =/{print $2; exit}')"
+  pid="$(print -r -- "$info" | awk -F'= ' '/pid =/{print $2; exit}')"
+  print "$label: ${state:-loaded}${pid:+ (pid $pid)}"
+}
+
+status() {
+  local failed=0
+  service_status "$gateway_label" || failed=1
+  service_status "$cpa_label" || failed=1
+  return $failed
+}
+
+health() {
+  local gateway models cpa cpa_models
+  gateway="$(curl --silent --fail --max-time 3 \
+    -H "Authorization: Bearer $(gateway_token)" "$gateway_url/health")"
+  models="$(curl --silent --fail --max-time 10 \
+    -H "Authorization: Bearer $(gateway_token)" "$gateway_url/v1/models")"
+  cpa="$(curl --silent --fail --max-time 3 "$cpa_url/healthz")"
+  cpa_models="$(curl --silent --fail --max-time 5 \
+    -H "Authorization: Bearer $(cpa_token)" "$cpa_url/v1/models")"
+  print "gateway: $(print -r -- "$gateway" | jq -r '.status')"
+  print "upstream models: $(print -r -- "$models" | jq -r '[.data[].id] | join(", ")')"
+  print "cpa: $(print -r -- "$cpa" | jq -r '.status')"
+  print "claude models: $(print -r -- "$cpa_models" | jq -r '[.data[].id] | join(", ")')"
+}
+
+models() {
+  curl --silent --fail --max-time 5 \
+    -H "Authorization: Bearer $(cpa_token)" "$cpa_url/v1/models" |
+    jq -r '.data[] | "\(.id)\t\(.display_name // .id)"'
+}
+
+live() {
+  local response text
+  response="$(curl --silent --fail --max-time 320 "$gateway_url/v1/chat/completions" \
+    -H "Authorization: Bearer $(gateway_token)" \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"hy3","messages":[{"role":"user","content":"Reply exactly HY3_LIVE_OK"}]}')"
+  text="$(print -r -- "$response" | jq -r '.choices[0].message.content')"
+  [[ "$text" == "HY3_LIVE_OK" ]] || { print -u2 "live check failed: $text"; return 1; }
+  print "HY3_LIVE_OK"
+}
+
+claude_live() {
+  "$HOME/.local/bin/hclaude" -p --tools '' --max-turns 1 \
+    'Reply exactly HCLAUDE_LIVE_OK'
+}
+
+claude_tools() (
+  local dir sentinel output
+  dir="$(mktemp -d /tmp/hclaude-tools.XXXXXX)"
+  trap 'rm -rf "$dir"' EXIT
+  sentinel="HCLAUDE_TOOLS_OK_$(openssl rand -hex 8)"
+  print "$sentinel" > "$dir/probe.txt"
+  output="$(cd "$dir" && "$HOME/.local/bin/hclaude" -p --tools Read --max-turns 4 \
+    "Use Read to read $dir/probe.txt, then return its content.")"
+  [[ "$output" == *"$sentinel"* ]] || { print -u2 "Claude tool check failed: $output"; return 1; }
+  print "HCLAUDE_TOOLS_OK"
+)
+
+usage() {
+  cat <<'EOF'
+Usage: hy3ctl <command>
+  start          Start gateway and CPA
+  stop           Stop gateway and CPA
+  restart        Restart gateway and CPA
+  status         Show both launchd services
+  health         Check gateway, CPA, and model catalogs without model usage
+  live           Send a small direct HY3 request
+  claude-live    Test real Claude Code through CPA and HY3
+  claude-tools   Test real Claude Code Read tool through CPA and HY3
+  models         List Claude-visible models
+  logs           Follow gateway and CPA logs
+EOF
+}
+
+case "${1:-health}" in
+  start) start ;;
+  stop) stop ;;
+  restart) restart ;;
+  status) status ;;
+  health) health ;;
+  live) live ;;
+  claude-live) claude_live ;;
+  claude-tools) claude_tools ;;
+  models) models ;;
+  logs) tail -n 100 -F "$logs/gateway.err.log" "$logs/cpa.err.log" ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

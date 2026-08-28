@@ -1,0 +1,18 @@
+#!/bin/zsh
+set -euo pipefail
+
+root="$HOME/.local/share/hy3-stack"
+cfg="$HOME/.config/hy3-stack"
+export PATH="$HOME/.local/node/lib/node_modules/node/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+unset CODEBUDDY_CODE_PATH CODEBUDDY_AUTH_TOKEN
+export CODEBUDDY_DESKTOP_AUTH_FILE="$HOME/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info"
+export CODEBUDDY_DESKTOP_ENVIRONMENT="internal"
+export CODEBUDDY_MODELS="hy3,hy3-x"
+export CODEBUDDY_PROXY_HOST="127.0.0.1"
+export CODEBUDDY_PROXY_PORT="8787"
+export CODEBUDDY_PROXY_TOKEN="$(<"$cfg/gateway.token")"
+export CODEBUDDY_PROXY_TIMEOUT_MS="300000"
+export CODEBUDDY_QUERY_TIMEOUT_MS="300000"
+export CODEBUDDY_MODEL_DISCOVERY_TIMEOUT_MS="60000"
+
+exec "$HOME/.local/node/lib/node_modules/node/bin/node" "$root/gateway/src/openai-proxy.mjs"

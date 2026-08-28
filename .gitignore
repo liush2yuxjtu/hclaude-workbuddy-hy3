@@ -1,3 +1,7 @@
 node_modules/
 *.log
+*.token
+*.info
 .env
+cpa-runtime.yaml
+cpa-auth/

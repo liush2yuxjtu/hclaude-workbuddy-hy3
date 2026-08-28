@@ -1,0 +1,48 @@
+#!/bin/zsh
+set -euo pipefail
+
+root="$HOME/.local/share/hy3-stack"
+cfg="$HOME/.config/hy3-stack"
+runtime="$cfg/cpa-runtime.yaml"
+gateway_token="$(<"$cfg/gateway.token")"
+cpa_token="$(<"$cfg/cpa.token")"
+
+umask 077
+cat > "$runtime" <<EOF
+host: "127.0.0.1"
+port: 8788
+auth-dir: "$cfg/cpa-auth"
+api-keys:
+  - "$cpa_token"
+remote-management:
+  allow-remote: false
+  secret-key: ""
+  disable-control-panel: true
+  disable-auto-update-panel: true
+debug: false
+logging-to-file: false
+disable-claude-cloak-mode: true
+claude-code:
+  disable-cloaking-model-list: true
+openai-compatibility:
+  - name: "hy3-local"
+    base-url: "http://127.0.0.1:8787/v1"
+    disable-cooling: true
+    request-retry: 0
+    api-key-entries:
+      - api-key: "$gateway_token"
+    models:
+      - name: "hy3"
+        alias: "claude-sonnet-4-6"
+        display-name: "HY3 via WorkBuddy Agent SDK"
+        input-modalities: [text]
+        output-modalities: [text]
+        thinking:
+          levels: [low, medium, high, xhigh]
+EOF
+chmod 600 "$runtime"
+
+unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy
+export NO_PROXY="127.0.0.1,localhost,::1"
+export no_proxy="$NO_PROXY"
+exec "$root/cpa/cli-proxy-api" -config "$runtime"
