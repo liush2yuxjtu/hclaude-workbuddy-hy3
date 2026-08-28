@@ -6,6 +6,14 @@ import {
   unstable_v2_createSession as createSession,
 } from "@tencent-ai/agent-sdk";
 
+import { readDesktopAuthEnv } from "./codebuddy-auth.mjs";
+import {
+  buildExternalToolServer,
+  captureExternalToolUseBlocks,
+  createToolCallCollector,
+  EXTERNAL_TOOL_SERVER_NAME,
+} from "./openai-tools.mjs";
+
 const DEFAULT_MODEL = "hy3";
 const DEFAULT_QUERY_TIMEOUT_MS = 300_000;
 const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 60_000;
@@ -18,7 +26,12 @@ const DELEGATION_PROMPT = [
 
 const SAFETY_PROMPT = [
   "Non-negotiable bridge constraints:",
-  "you have no local tools in this bridge; do not claim to have inspected files, run commands, or modified a project.",
+  "you have no built-in local tools in this bridge; only explicitly provided external tools may inspect files, run commands, or modify a project.",
+].join(" ");
+
+const EXTERNAL_TOOL_PROMPT = [
+  "External tools are executed by the calling Claude Code client.",
+  "When a tool is needed, call it and stop so the client can return its result in the next request.",
 ].join(" ");
 
 let modelCache;
@@ -45,6 +58,7 @@ export async function askCodeBuddy({
   systemPrompt,
   effort,
   images,
+  externalTools = [],
   signal,
   abortController,
   timeoutMs = readPositiveInteger(
@@ -57,15 +71,34 @@ export async function askCodeBuddy({
   }
 
   const selectedModel = normalizeModelId(model);
+  const sdkEnv = readDesktopAuthEnv();
   const abort = createAbortScope({
     signal: signal || abortController?.signal,
     timeoutMs,
     timeoutMessage: `CodeBuddy model ${selectedModel} timed out after ${timeoutMs} ms`,
   });
   const textParts = [];
+  const toolCollector = createToolCallCollector();
+  const externalToolNames = new Set(externalTools.map((item) => item.name));
+  const externalToolServer = buildExternalToolServer(externalTools, toolCollector);
   let resultMessage;
   let responseModel = selectedModel;
   let responseUsage;
+  const capturedToolResult = () => ({
+    answer: "",
+    toolCalls: toolCollector.list(),
+    model: responseModel,
+    requestedModel: selectedModel,
+    durationMs: normalizeDuration(
+      resultMessage?.subtype === "success"
+        ? resultMessage.duration_ms
+        : undefined,
+    ),
+    usage:
+      resultMessage?.subtype === "success"
+        ? resultMessage.usage
+        : responseUsage,
+  });
 
   try {
     const response = query({
@@ -73,12 +106,19 @@ export async function askCodeBuddy({
       options: {
         model: selectedModel,
         maxTurns: 1,
-        persistSession: false,
-        permissionMode: "plan",
+        permissionMode: externalToolServer ? "bypassPermissions" : "plan",
         tools: [],
+        includePartialMessages: Boolean(externalToolServer),
+        ...(externalToolServer
+          ? {
+              mcpServers: { [EXTERNAL_TOOL_SERVER_NAME]: externalToolServer },
+              strictMcpConfig: true,
+            }
+          : {}),
         ...(effort ? { effort } : {}),
+        ...(sdkEnv ? { env: sdkEnv } : {}),
         abortController: abort.controller,
-        systemPrompt: buildSystemPrompt(systemPrompt),
+        systemPrompt: buildSystemPrompt(systemPrompt, Boolean(externalToolServer)),
         stderr: (data) => process.stderr.write(`[codebuddy] ${data}`),
       },
     });
@@ -87,6 +127,11 @@ export async function askCodeBuddy({
       if (message.type === "assistant") {
         responseModel = message.message.model || responseModel;
         responseUsage = message.message.usage;
+        captureExternalToolUseBlocks(
+          message,
+          toolCollector,
+          externalToolNames,
+        );
         for (const block of message.message.content) {
           if (block.type === "text") {
             textParts.push(block.text);
@@ -99,6 +144,9 @@ export async function askCodeBuddy({
       }
     }
 
+    if (toolCollector.hasCalls()) {
+      return capturedToolResult();
+    }
     throwIfAborted(abort);
 
     if (resultMessage && resultMessage.subtype !== "success") {
@@ -117,6 +165,7 @@ export async function askCodeBuddy({
 
     return {
       answer,
+      toolCalls: [],
       model: responseModel,
       requestedModel: selectedModel,
       durationMs: normalizeDuration(
@@ -130,6 +179,9 @@ export async function askCodeBuddy({
           : responseUsage,
     };
   } catch (error) {
+    if (toolCollector.hasCalls()) {
+      return capturedToolResult();
+    }
     throwIfAborted(abort);
     throw error;
   } finally {
@@ -185,9 +237,11 @@ async function discoverCodeBuddyModels(timeoutMs) {
     timeoutMs,
     timeoutMessage: `CodeBuddy model discovery timed out after ${timeoutMs} ms`,
   });
+  const sdkEnv = readDesktopAuthEnv();
   const session = createSession({
     permissionMode: "plan",
     tools: [],
+    ...(sdkEnv ? { env: sdkEnv } : {}),
     stderr: (data) => process.stderr.write(`[codebuddy] ${data}`),
   });
 
@@ -490,11 +544,12 @@ function matchesImageMagic(buffer, mediaType) {
   }
 }
 
-function buildSystemPrompt(systemPrompt) {
+function buildSystemPrompt(systemPrompt, hasExternalTools = false) {
   return [
     DELEGATION_PROMPT,
     systemPrompt ? `Caller role or format instructions:\n${systemPrompt}` : "",
     SAFETY_PROMPT,
+    hasExternalTools ? EXTERNAL_TOOL_PROMPT : "",
   ]
     .filter(Boolean)
     .join("\n\n");

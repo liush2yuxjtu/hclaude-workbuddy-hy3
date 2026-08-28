@@ -7,6 +7,10 @@ import {
   CodeBuddyTimeoutError,
   listCodeBuddyModels,
 } from "./codebuddy.js";
+import {
+  normalizeOpenAiTools,
+  streamingToolCalls,
+} from "./openai-tools.mjs";
 
 const host = readProxySetting("HOST") || "127.0.0.1";
 const port = parsePositiveInteger(readProxySetting("PORT"), 8787);
@@ -73,7 +77,7 @@ const server = createServer(async (request, response) => {
       url.pathname === "/v1/chat/completions"
     ) {
       const body = await readJsonBody(request);
-      return await handleChatCompletion(body, request, response, requestId);
+      return await handleChatCompletion(body, response, requestId);
     }
 
     return sendError(
@@ -122,11 +126,23 @@ server.listen(port, host, () => {
   }
 });
 
-async function handleChatCompletion(body, request, response, requestId) {
+async function handleChatCompletion(body, response, requestId) {
   validateChatRequest(body);
 
   const selectedModel = body.model || "hy3";
-  const { prompt, systemPrompt } = convertMessages(body.messages, body.response_format);
+  let externalTools;
+  let toolInstruction;
+  try {
+    ({ tools: externalTools, instruction: toolInstruction } =
+      normalizeOpenAiTools(body.tools, body.tool_choice));
+  } catch (error) {
+    throw new HttpError(400, error.message);
+  }
+  const { prompt, systemPrompt } = convertMessages(
+    body.messages,
+    body.response_format,
+    toolInstruction,
+  );
   const abortController = new AbortController();
 
   response.on("close", () => {
@@ -142,6 +158,7 @@ async function handleChatCompletion(body, request, response, requestId) {
       model: selectedModel,
       systemPrompt,
       effort: normalizeEffort(body.reasoning_effort),
+      externalTools,
       signal: abortController.signal,
       timeoutMs: requestTimeoutMs,
     });
@@ -158,6 +175,8 @@ async function handleChatCompletion(body, request, response, requestId) {
   const created = Math.floor(Date.now() / 1000);
   const usage = toOpenAiUsage(result.usage);
   const responseModel = result.model || selectedModel;
+  const toolCalls = result.toolCalls || [];
+  const finishReason = toolCalls.length > 0 ? "tool_calls" : "stop";
 
   if (body.stream === true) {
     response.writeHead(200, {
@@ -180,25 +199,41 @@ async function handleChatCompletion(body, request, response, requestId) {
         },
       ],
     });
+    if (toolCalls.length > 0) {
+      writeSse(response, {
+        id: requestId,
+        object: "chat.completion.chunk",
+        created,
+        model: responseModel,
+        choices: [
+          {
+            index: 0,
+            delta: { tool_calls: streamingToolCalls(toolCalls) },
+            finish_reason: null,
+          },
+        ],
+      });
+    } else {
+      writeSse(response, {
+        id: requestId,
+        object: "chat.completion.chunk",
+        created,
+        model: responseModel,
+        choices: [
+          {
+            index: 0,
+            delta: { content: result.answer },
+            finish_reason: null,
+          },
+        ],
+      });
+    }
     writeSse(response, {
       id: requestId,
       object: "chat.completion.chunk",
       created,
       model: responseModel,
-      choices: [
-        {
-          index: 0,
-          delta: { content: result.answer },
-          finish_reason: null,
-        },
-      ],
-    });
-    writeSse(response, {
-      id: requestId,
-      object: "chat.completion.chunk",
-      created,
-      model: responseModel,
-      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
       ...(body.stream_options?.include_usage ? { usage } : {}),
     });
     response.end("data: [DONE]\n\n");
@@ -215,9 +250,10 @@ async function handleChatCompletion(body, request, response, requestId) {
         index: 0,
         message: {
           role: "assistant",
-          content: result.answer,
+          content: toolCalls.length > 0 ? null : result.answer,
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
         },
-        finish_reason: "stop",
+        finish_reason: finishReason,
       },
     ],
     usage,
@@ -244,22 +280,9 @@ function validateChatRequest(body) {
   if (body.n !== undefined && body.n !== 1) {
     throw new HttpError(400, "Only n=1 is supported");
   }
-  if (Array.isArray(body.tools) && body.tools.length > 0) {
-    throw new HttpError(
-      400,
-      "External tool/function calling cannot be transparently forwarded through the CodeBuddy Agent SDK. Use the MCP ask_codebuddy bridge for agent delegation.",
-    );
-  }
-  if (
-    body.tool_choice !== undefined &&
-    body.tool_choice !== "none" &&
-    body.tool_choice !== null
-  ) {
-    throw new HttpError(400, "tool_choice is unsupported by this local proxy");
-  }
 }
 
-function convertMessages(messages, responseFormat) {
+function convertMessages(messages, responseFormat, toolInstruction) {
   const systemParts = [];
   const conversation = [];
 
@@ -271,18 +294,51 @@ function convertMessages(messages, responseFormat) {
       throw new HttpError(400, `messages[${index}].role must be a string`);
     }
 
-    const content = textContent(message.content, `messages[${index}].content`);
     if (message.role === "system" || message.role === "developer") {
-      systemParts.push(content);
-    } else if (["user", "assistant", "tool"].includes(message.role)) {
+      systemParts.push(
+        textContent(message.content, `messages[${index}].content`),
+      );
+    } else if (message.role === "user") {
       conversation.push({
-        role: message.role,
+        role: "user",
+        content: textContent(message.content, `messages[${index}].content`),
+      });
+    } else if (message.role === "assistant") {
+      const content = message.content === null || message.content === undefined
+        ? ""
+        : textContent(message.content, `messages[${index}].content`);
+      const toolCalls = normalizeHistoryToolCalls(message.tool_calls, index);
+      if (!content && toolCalls.length === 0) {
+        throw new HttpError(
+          400,
+          `messages[${index}] assistant message must have content or tool_calls`,
+        );
+      }
+      conversation.push({
+        role: "assistant",
+        ...(content ? { content } : {}),
+        ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+      });
+    } else if (message.role === "tool") {
+      if (typeof message.tool_call_id !== "string" || !message.tool_call_id) {
+        throw new HttpError(
+          400,
+          `messages[${index}].tool_call_id must be a non-empty string`,
+        );
+      }
+      conversation.push({
+        role: "tool",
+        tool_call_id: message.tool_call_id,
         ...(message.name ? { name: String(message.name) } : {}),
-        content,
+        content: textContent(message.content, `messages[${index}].content`),
       });
     } else {
       throw new HttpError(400, `Unsupported message role: ${message.role}`);
     }
+  }
+
+  if (toolInstruction) {
+    systemParts.push(toolInstruction);
   }
 
   if (responseFormat?.type === "json_object") {
@@ -313,6 +369,61 @@ function convertMessages(messages, responseFormat) {
     prompt,
     systemPrompt: systemParts.join("\n\n") || undefined,
   };
+}
+
+function normalizeHistoryToolCalls(rawCalls, messageIndex) {
+  if (rawCalls === undefined || rawCalls === null) return [];
+  if (!Array.isArray(rawCalls)) {
+    throw new HttpError(
+      400,
+      `messages[${messageIndex}].tool_calls must be an array`,
+    );
+  }
+
+  return rawCalls.map((call, callIndex) => {
+    const id = call?.id;
+    const name = call?.function?.name;
+    const rawArguments = call?.function?.arguments ?? "{}";
+    if (typeof id !== "string" || !id) {
+      throw new HttpError(
+        400,
+        `messages[${messageIndex}].tool_calls[${callIndex}].id must be a non-empty string`,
+      );
+    }
+    if (typeof name !== "string" || !name) {
+      throw new HttpError(
+        400,
+        `messages[${messageIndex}].tool_calls[${callIndex}].function.name must be a non-empty string`,
+      );
+    }
+    if (
+      typeof rawArguments !== "string" &&
+      (!rawArguments ||
+        typeof rawArguments !== "object" ||
+        Array.isArray(rawArguments))
+    ) {
+      throw new HttpError(
+        400,
+        `messages[${messageIndex}].tool_calls[${callIndex}].function.arguments must be JSON text or an object`,
+      );
+    }
+    const argumentsJson = typeof rawArguments === "string"
+      ? rawArguments
+      : JSON.stringify(rawArguments);
+    try {
+      JSON.parse(argumentsJson);
+    } catch {
+      throw new HttpError(
+        400,
+        `messages[${messageIndex}].tool_calls[${callIndex}].function.arguments must contain valid JSON`,
+      );
+    }
+    return {
+      id,
+      type: "function",
+      function: { name, arguments: argumentsJson },
+    };
+  });
 }
 
 function textContent(content, fieldName) {
