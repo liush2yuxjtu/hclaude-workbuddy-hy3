@@ -69,11 +69,12 @@ export function normalizeOpenAiTools(rawTools, rawChoice) {
     return { tools, instruction: undefined };
   }
 
-  const selectedName = rawChoice?.type === "function"
-    ? rawChoice.function?.name
-    : rawChoice?.type === "tool"
-      ? rawChoice.name
-      : undefined;
+  let selectedName;
+  if (rawChoice?.type === "function") {
+    selectedName = rawChoice.function?.name;
+  } else if (rawChoice?.type === "tool") {
+    selectedName = rawChoice.name;
+  }
   if (typeof selectedName === "string") {
     const selected = tools.find((item) => item.name === selectedName);
     if (!selected) {

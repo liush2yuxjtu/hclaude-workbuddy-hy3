@@ -93,14 +93,14 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    const status =
-      error instanceof HttpError
-        ? error.status
-        : error instanceof CodeBuddyTimeoutError
-          ? 504
-          : error instanceof CodeBuddyCancelledError
-            ? 499
-            : 500;
+    let status = 500;
+    if (error instanceof HttpError) {
+      status = error.status;
+    } else if (error instanceof CodeBuddyTimeoutError) {
+      status = 504;
+    } else if (error instanceof CodeBuddyCancelledError) {
+      status = 499;
+    }
     const message = error instanceof Error ? error.message : String(error);
     sendError(
       response,

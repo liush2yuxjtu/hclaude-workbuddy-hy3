@@ -23,10 +23,14 @@ switch (command) {
   }
   case "--version":
   case "-v": {
-    const packageJson = JSON.parse(
-      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-    );
-    process.stdout.write(`${packageJson.version}\n`);
+    try {
+      const packageJson = JSON.parse(
+        readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+      );
+      process.stdout.write(`${packageJson.version}\n`);
+    } catch (error) {
+      fail(`Cannot read package version: ${error.message}`);
+    }
     break;
   }
   case "help":

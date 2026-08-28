@@ -112,14 +112,14 @@ try {
     throw new Error(`Expected a tool loop with at least 2 turns, got ${payload.num_turns}`);
   }
 
-  console.log(JSON.stringify({
+  process.stdout.write(`${JSON.stringify({
     status: "CLAUDE_CPA_HY3_TOOL_OK",
     model: clientModel,
     turns: payload.num_turns,
     sentinelMatched: true,
-  }));
+  })}\n`);
 } finally {
-  for (const child of children.reverse()) await stop(child);
+  for (const child of children.toReversed()) await stop(child);
   await rm(workdir, { recursive: true, force: true });
 }
 

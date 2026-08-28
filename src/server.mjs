@@ -12,15 +12,24 @@ import {
 } from "./codebuddy.js";
 import { askHy3 } from "./hy3.js";
 
-const PACKAGE_JSON = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-);
+const PACKAGE_VERSION = readPackageVersion();
+
+function readPackageVersion() {
+  try {
+    const metadata = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    return typeof metadata.version === "string" ? metadata.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
 
 function createServer() {
   const server = new McpServer(
     {
       name: "codebuddy-local-gateway",
-      version: PACKAGE_JSON.version,
+      version: PACKAGE_VERSION,
     },
     {
       instructions:
